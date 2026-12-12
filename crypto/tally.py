@@ -1,120 +1,113 @@
 
-from .shamir import split, reconstruct
-from .vector_codec import encode_vector, decode_vector
+from .core import (
+    setup,
+    split,
+    add_shares,
+    reconstruct,
+    encode_vector,
+    decode_vector,
+)
 
 
-def tally(votes, threshold, n, p, max_voters):
+def tally(votes, params):
     """
-    Shamir同态加法计票
+    使用Shamir秘密共享和同态加法完成电子计票。
 
-    votes: 所有选民的投票向量
-    threshold: 恢复所需的最少份额数
-    n: 计票受托人数量
-    p: 有限域素数
-    max_voters: 最大选民人数
+    votes: 每张选票的候选人向量，例如 [1, 0, 0, 0]
+    params: setup() 返回的公共参数
+
+    返回: 每位候选人的最终票数
     """
 
     if not votes:
-        raise ValueError("投票数据不能为空")
+        raise ValueError("选票不能为空")
 
-    k = len(votes[0])
-    B = max_voters + 1
+    if len(votes) >= params.B:
+        raise ValueError("选票数量必须小于编码基数B")
 
-    if B ** k >= p:
-        raise ValueError("素数p太小，请更换更大的素数")
-
-    # 验证每张选票
+    # 检查每张选票
     for vote in votes:
-        if len(vote) != k:
-            raise ValueError("选票向量长度不一致")
+        if len(vote) != params.k:
+            raise ValueError("选票向量长度必须等于候选人数K")
 
-        if any(v not in (0, 1) for v in vote):
-            raise ValueError("每个候选人的投票值必须为0或1")
+        if any(value not in (0, 1) for value in vote):
+            raise ValueError("每个候选人的投票值只能是0或1")
 
         if sum(vote) != 1:
-            raise ValueError("每张选票必须且只能选择一名候选人")
+            raise ValueError("每张选票必须且只能选择一位候选人")
 
-    if len(votes) > max_voters:
-        raise ValueError("实际选票数量超过最大选民人数")
-
-    # 每张选票编码并进行秘密共享
+    # 每张选票分别编码并进行Shamir秘密分享
     all_shares = []
 
     for vote in votes:
-        encoded = encode_vector(vote, B)
-        shares = split(encoded, threshold, n, p)
+        encoded = encode_vector(vote, params.B)
+
+        shares = split(
+            encoded,
+            params.t,
+            params.n,
+            params.p
+        )
+
         all_shares.append(shares)
 
-    # 各受托人分别累加自己收到的份额
+    # 对每个受托人的份额进行同态加法
     aggregated_shares = []
 
-    for trustee_index in range(n):
+    for trustee_index in range(params.n):
         x = trustee_index + 1
-
-        total_y = 0
+        total_share = (x, 0)
 
         for ballot_shares in all_shares:
-            total_y = (
-                total_y + ballot_shares[trustee_index][1]
-            ) % p
+            total_share = add_shares(
+                total_share,
+                ballot_shares[trustee_index],
+                params.p
+            )
 
-        aggregated_shares.append((x, total_y))
+        aggregated_shares.append(total_share)
 
-    # 使用达到门限的聚合份额恢复总计票结果
+    # 只需要达到门限的份额即可恢复总编码值
     total_encoded = reconstruct(
-        aggregated_shares[:threshold],
-        threshold,
-        p
+        aggregated_shares[:params.t],
+        params.t,
+        params.p
     )
 
-    # 解码得到每名候选人的总票数
-    counts = decode_vector(total_encoded, B, k)
+    # 解码得到各候选人的票数
+    counts = decode_vector(
+        total_encoded,
+        params.B,
+        params.k
+    )
 
     return counts
 
 
 if __name__ == "__main__":
+    # 使用接口契约中的统一参数
+    params = setup(
+        t=3,
+        n=5,
+        k=4,
+        B=100000
+    )
 
-    print("====== Shamir同态电子计票测试 ======")
-
-    # 三名候选人，五张选票
     votes = [
-        [1, 0, 0],
-        [0, 1, 0],
-        [1, 0, 0],
-        [0, 0, 1],
-        [0, 1, 0]
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [1, 0, 0, 0],
+        [0, 0, 1, 0],
+        [0, 1, 0, 0],
     ]
 
-    # 正式测试使用较大的素数
-    p = 2**127 - 1
+    result = tally(votes, params)
 
-    threshold = 3
-    n = 5
-    max_voters = 100
-
-    print("选票数量:", len(votes))
-    print("候选人数量:", len(votes[0]))
-    print("计票受托人数量:", n)
-    print("秘密恢复门限:", threshold)
-
-    # 执行同态计票
-    result = tally(
-        votes,
-        threshold,
-        n,
-        p,
-        max_voters
-    )
-
-    print("\n====== 最终计票结果 ======")
-
-    for i, count in enumerate(result):
-        print(f"候选人{i + 1}: {count}票")
-
-    print("\n总票数:", sum(result))
-
-    print(
-        "计票是否正确:",
-        result == [2, 2, 1]
-    )
+    print("Shamir同态电子计票测试")
+    print("选票数量：", len(votes))
+    print("候选人数：", params.k)
+    print("受托人数：", params.n)
+    print("秘密恢复门限：", params.t)
+    print("最终计票结果：", result)
+    print("总票数：", sum(result))
+    print("计票是否正确：", result == [2, 2, 1, 0])
